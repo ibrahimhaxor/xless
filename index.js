@@ -70,6 +70,18 @@ function generate_message_alert(body) {
   return alert;
 }
 
+function notifySlack(alert, data) {
+  if (!slack_incoming_webhook) {
+    console.log("Xless notification (SLACK_INCOMING_WEBHOOK is not set):\n" + alert);
+    return;
+  }
+  request.post(slack_incoming_webhook, data, (err) => {
+    if (err) {
+      console.error("Slack notification failed:", err.message || err);
+    }
+  });
+}
+
 async function uploadImage(image) {
   // Return new promise
   return new Promise(function (resolve, reject) {
@@ -120,10 +132,9 @@ app.all("/message", (req, res) => {
     },
   };
 
-  request.post(process.env.SLACK_INCOMING_WEBHOOK, data, (out) => {
-    res.send("ok\n");
-    res.end();
-  });
+  notifySlack(alert, data);
+  res.send("ok\n");
+  res.end();
 });
 
 app.post("/c", async (req, res) => {
@@ -162,10 +173,9 @@ app.post("/c", async (req, res) => {
     },
   };
 
-  request.post(slack_incoming_webhook, data, (out) => {
-    res.send("ok\n");
-    res.end();
-  });
+  notifySlack(alert, data);
+  res.send("ok\n");
+  res.end();
 });
 
 /**
@@ -179,8 +189,7 @@ app.get("/health", async (req, res) => {
   health_data.SLACK_INCOMING_WEBHOOK = slack_incoming_webhook !== undefined;
 
   if (!health_data.IMGBB_API_KEY || !health_data.SLACK_INCOMING_WEBHOOK) {
-    res.json(health_data);
-    res.end();
+    return res.json(health_data);
   }
 
   const xless_logo =
@@ -215,12 +224,15 @@ app.all("/*", (req, res) => {
     },
   };
 
-  request.post(slack_incoming_webhook, data, (out) => {
-    res.sendFile(path.join(__dirname + "/payload.js"));
-  });
+  notifySlack(alert, data);
+  res.sendFile(path.join(__dirname + "/payload.js"));
 });
 
-app.listen(port, (err) => {
-  if (err) throw err;
-  console.log(`> Ready On Server http://localhost:${port}`);
-});
+if (require.main === module) {
+  app.listen(port, (err) => {
+    if (err) throw err;
+    console.log(`> Ready On Server http://localhost:${port}`);
+  });
+}
+
+module.exports = app;
