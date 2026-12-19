@@ -15,6 +15,8 @@ require("dotenv").config();
 const port = process.env.PORT || 3000;
 const imgbb_api_key = process.env.IMGBB_API_KEY;
 const slack_incoming_webhook = process.env.SLACK_INCOMING_WEBHOOK;
+const telegram_bot_token = process.env.TELEGRAM_BOT_TOKEN;
+const telegram_chat_id = process.env.TELEGRAM_CHAT_ID;
 
 const app = express();
 app.use(cors());
@@ -70,16 +72,41 @@ function generate_message_alert(body) {
   return alert;
 }
 
-function notifySlack(alert, data) {
-  if (!slack_incoming_webhook) {
-    console.log("Xless notification (SLACK_INCOMING_WEBHOOK is not set):\n" + alert);
-    return;
-  }
-  request.post(slack_incoming_webhook, data, (err) => {
-    if (err) {
-      console.error("Slack notification failed:", err.message || err);
-    }
+function notifyTelegram(alert) {
+  if (!telegram_bot_token || !telegram_chat_id) return;
+  const body = new URLSearchParams({
+    chat_id: telegram_chat_id,
+    text: alert.slice(0, 3900),
+    disable_web_page_preview: "true",
   });
+  fetch(`https://api.telegram.org/bot${telegram_bot_token}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body,
+  })
+    .then(async (r) => {
+      if (!r.ok) console.error("Telegram notification failed:", await r.text());
+    })
+    .catch((err) => console.error("Telegram notification failed:", err.message || err));
+}
+
+function notifyAlert(alert, data) {
+  let sent = false;
+  if (slack_incoming_webhook) {
+    sent = true;
+    request.post(slack_incoming_webhook, data, (err) => {
+      if (err) {
+        console.error("Slack notification failed:", err.message || err);
+      }
+    });
+  }
+  if (telegram_bot_token && telegram_chat_id) {
+    sent = true;
+    notifyTelegram(alert);
+  }
+  if (!sent) {
+    console.log("Xless notification (no Slack/Telegram env configured):\n" + alert);
+  }
 }
 
 async function uploadImage(image) {
@@ -132,7 +159,7 @@ app.all("/message", (req, res) => {
     },
   };
 
-  notifySlack(alert, data);
+  notifyAlert(alert, data);
   res.send("ok\n");
   res.end();
 });
@@ -173,7 +200,7 @@ app.post("/c", async (req, res) => {
     },
   };
 
-  notifySlack(alert, data);
+  notifyAlert(alert, data);
   res.send("ok\n");
   res.end();
 });
@@ -187,8 +214,13 @@ app.get("/health", async (req, res) => {
   // Check if the environemtn variables are set
   health_data.IMGBB_API_KEY = imgbb_api_key !== undefined;
   health_data.SLACK_INCOMING_WEBHOOK = slack_incoming_webhook !== undefined;
+  health_data.TELEGRAM_BOT_TOKEN = telegram_bot_token !== undefined;
+  health_data.TELEGRAM_CHAT_ID = telegram_chat_id !== undefined;
+  const hasNotificationChannel =
+    health_data.SLACK_INCOMING_WEBHOOK ||
+    (health_data.TELEGRAM_BOT_TOKEN && health_data.TELEGRAM_CHAT_ID);
 
-  if (!health_data.IMGBB_API_KEY || !health_data.SLACK_INCOMING_WEBHOOK) {
+  if (!health_data.IMGBB_API_KEY || !hasNotificationChannel) {
     return res.json(health_data);
   }
 
@@ -224,7 +256,7 @@ app.all("/*", (req, res) => {
     },
   };
 
-  notifySlack(alert, data);
+  notifyAlert(alert, data);
   res.sendFile(path.join(__dirname + "/payload.js"));
 });
 
