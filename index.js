@@ -35,8 +35,11 @@ app.use(function (req, res, next) {
 
 function generate_blind_xss_alert(body) {
   var alert = "*XSSless: Blind XSS Alert*\n";
+  if (body["Screenshot URL"]) {
+    alert += "*Screenshot URL:*\n```" + body["Screenshot URL"] + "```\n";
+  }
   for (let k of Object.keys(body)) {
-    if (k === "Screenshot") {
+    if (k === "Screenshot" || k === "Screenshot URL") {
       continue;
     }
     if (k === "DOM") {
@@ -72,8 +75,7 @@ function generate_message_alert(body) {
   return alert;
 }
 
-function notifyTelegram(alert) {
-  if (!telegram_bot_token || !telegram_chat_id) return;
+function sendTelegramMessage(alert) {
   const body = new URLSearchParams({
     chat_id: telegram_chat_id,
     text: alert.slice(0, 3900),
@@ -85,12 +87,36 @@ function notifyTelegram(alert) {
     body,
   })
     .then(async (r) => {
-      if (!r.ok) console.error("Telegram notification failed:", await r.text());
+      if (!r.ok) console.error("Telegram message failed:", await r.text());
     })
-    .catch((err) => console.error("Telegram notification failed:", err.message || err));
+    .catch((err) => console.error("Telegram message failed:", err.message || err));
 }
 
-function notifyAlert(alert, data) {
+function sendTelegramScreenshot(screenshot) {
+  if (!screenshot) return;
+  const base64 = String(screenshot).replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+  if (!base64) return;
+  const form = new FormData();
+  form.append("chat_id", telegram_chat_id);
+  form.append("caption", "XSS screenshot");
+  form.append("photo", new Blob([Buffer.from(base64, "base64")], { type: "image/png" }), "xless.png");
+  fetch(`https://api.telegram.org/bot${telegram_bot_token}/sendPhoto`, {
+    method: "POST",
+    body: form,
+  })
+    .then(async (r) => {
+      if (!r.ok) console.error("Telegram screenshot failed:", await r.text());
+    })
+    .catch((err) => console.error("Telegram screenshot failed:", err.message || err));
+}
+
+function notifyTelegram(alert, screenshot) {
+  if (!telegram_bot_token || !telegram_chat_id) return;
+  sendTelegramMessage(alert);
+  sendTelegramScreenshot(screenshot);
+}
+
+function notifyAlert(alert, data, screenshot) {
   let sent = false;
   if (slack_incoming_webhook) {
     sent = true;
@@ -102,7 +128,7 @@ function notifyAlert(alert, data) {
   }
   if (telegram_bot_token && telegram_chat_id) {
     sent = true;
-    notifyTelegram(alert);
+    notifyTelegram(alert, screenshot);
   }
   if (!sent) {
     console.log("Xless notification (no Slack/Telegram env configured):\n" + alert);
@@ -166,6 +192,7 @@ app.all("/message", (req, res) => {
 
 app.post("/c", async (req, res) => {
   let data = req.body;
+  const screenshot = data["Screenshot"] || "";
 
   // Upload our screenshot and only then send the Slack alert
   data["Screenshot URL"] = "";
@@ -200,7 +227,7 @@ app.post("/c", async (req, res) => {
     },
   };
 
-  notifyAlert(alert, data);
+  notifyAlert(alert, data, screenshot);
   res.send("ok\n");
   res.end();
 });
@@ -220,7 +247,10 @@ app.get("/health", async (req, res) => {
     health_data.SLACK_INCOMING_WEBHOOK ||
     (health_data.TELEGRAM_BOT_TOKEN && health_data.TELEGRAM_CHAT_ID);
 
-  if (!health_data.IMGBB_API_KEY || !hasNotificationChannel) {
+  if (!hasNotificationChannel) {
+    return res.json(health_data);
+  }
+  if (!health_data.IMGBB_API_KEY) {
     return res.json(health_data);
   }
 
